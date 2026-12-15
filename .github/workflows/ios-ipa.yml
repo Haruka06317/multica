@@ -1,0 +1,87 @@
+name: iOS Unsigned IPA
+
+# Builds an unsigned Release .ipa on a macOS runner so Windows users can
+# sideload it with AltStore / Sideloadly (free Apple ID, 7-day signature).
+# Upstream only ships `pnpm ios:mobile:device:prod:release`, which requires a
+# local Xcode + USB iPhone. CODE_SIGNING_ALLOWED=NO lets us produce the .app
+# without an Apple Developer certificate; AltStore re-signs on install.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 240
+    env:
+      APP_ENV: production
+      EXPO_PUBLIC_API_URL: https://api.multica.ai
+      EXPO_PUBLIC_WEB_URL: https://multica.ai
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Prebuild iOS project
+        working-directory: apps/mobile
+        run: pnpm exec expo prebuild -p ios --no-install
+
+      - name: Install CocoaPods
+        working-directory: apps/mobile
+        run: npx --yes pod-install ios
+
+      - name: Show schemes
+        working-directory: apps/mobile/ios
+        run: |
+          ls -la
+          xcodebuild -list -workspace "$(ls -d *.xcworkspace | head -1)"
+
+      - name: Build unsigned Release app
+        working-directory: apps/mobile/ios
+        run: |
+          set -euo pipefail
+          WS="$(ls -d *.xcworkspace | head -1)"
+          SCHEME="${WS%.xcworkspace}"
+          echo "workspace=$WS scheme=$SCHEME"
+          xcodebuild \
+            -workspace "$WS" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build | tail -40
+
+      - name: Package .ipa
+        working-directory: apps/mobile/ios
+        run: |
+          set -euo pipefail
+          APP="$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)"
+          echo "app=$APP"
+          test -n "$APP"
+          rm -rf Payload Multica-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qr Multica-unsigned.ipa Payload
+          ls -lh Multica-unsigned.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: multica-ios-unsigned
+          path: apps/mobile/ios/Multica-unsigned.ipa
+          retention-days: 14
